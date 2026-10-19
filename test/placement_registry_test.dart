@@ -13,6 +13,19 @@ void main() {
     );
   });
 
+  test('uses the first banner placement when several share a size', () {
+    final registry = PlacementRegistry(
+      app: _app([
+        _banner('728x90'),
+        _banner('320x50', id: 'banner-a'),
+        _banner('320x50', id: 'banner-b'),
+      ]),
+    );
+
+    expect(registry.resolveBanner(RahaBannerSize.mobile320x50).id, 'banner-a');
+    expect(registry.resolveById('banner-b').id, 'banner-b');
+  });
+
   test('rejects missing banner size', () {
     final registry = PlacementRegistry(app: _app([_banner('728x90')]));
 
@@ -105,9 +118,9 @@ RahaPublisherApp _app(List<RahaPlacement> placements) {
   );
 }
 
-RahaPlacement _banner(String size) {
+RahaPlacement _banner(String size, {String? id}) {
   return RahaPlacement(
-    id: 'banner-$size',
+    id: id ?? 'banner-$size',
     name: 'Banner $size',
     format: RahaInventoryPlacementFormat.banner,
     size: size,

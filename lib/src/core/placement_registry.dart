@@ -10,6 +10,10 @@ final class PlacementRegistry {
 
   final RahaPublisherApp app;
 
+  /// Resolves the banner placement for [size].
+  ///
+  /// When several placements share the size, the first one in inventory order
+  /// is used. Request by placement ID to target a specific one.
   RahaPlacement resolveBanner(RahaBannerSize size) {
     final matches = app.placements
         .where(
@@ -19,7 +23,7 @@ final class PlacementRegistry {
         )
         .toList(growable: false);
 
-    return _requireOne(matches, 'banner placement ${size.wireValue}');
+    return _requireFirst(matches, 'banner placement ${size.wireValue}');
   }
 
   RahaPlacement resolveVideo() {
@@ -75,5 +79,15 @@ final class PlacementRegistry {
       );
     }
     return matches.single;
+  }
+
+  RahaPlacement _requireFirst(List<RahaPlacement> matches, String label) {
+    if (matches.isEmpty) {
+      throw RahaAdsException(
+        RahaAdsErrorCode.placementNotFound,
+        'No $label is configured for app ${app.id}.',
+      );
+    }
+    return matches.first;
   }
 }

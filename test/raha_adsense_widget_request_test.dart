@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:clock/clock.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -405,6 +406,160 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  group('video watch time', () {
+    setUp(() => backend.includeVideoProgressUrl = true);
+
+    List<String> events() => [
+          for (final request in backend.progressRequests)
+            request.uri.queryParameters['event']!,
+        ];
+    int watchedMs(int index) => int.parse(
+        backend.progressRequests[index].uri.queryParameters['watchedMs']!);
+
+    Future<void> playTo(WidgetTester tester, int seconds) async {
+      videoPlayer.position = Duration(seconds: seconds);
+      await tester.pump(const Duration(seconds: 1));
+    }
+
+    // video_player only notifies listeners when the polled position changes.
+    Future<void> playFor(WidgetTester tester, int seconds) async {
+      for (var i = 0; i < seconds; i++) {
+        videoPlayer.position += const Duration(seconds: 1);
+        await tester.pump(const Duration(seconds: 1));
+      }
+    }
+
+    Future<void> waitForEvents(WidgetTester tester, int count) =>
+        _pumpUntil(tester, () => backend.progressRequests.length == count);
+
+    testWidgets('reports start, quartiles and complete once each',
+        (tester) async {
+      await withClock(tester.binding.clock, () async {
+        await tester.pumpWidget(_visibleHost(const RahaVideoAd()));
+        await _pumpUntil(tester, () => backend.progressRequests.isNotEmpty);
+        expect(events(), ['start']);
+
+        await playTo(tester, 8);
+        await playTo(tester, 9);
+        await playTo(tester, 16);
+        await playTo(tester, 23);
+        await waitForEvents(tester, 4);
+        expect(events(), ['start', 'q25', 'q50', 'q75']);
+
+        videoPlayer.emitCompleted();
+        await waitForEvents(tester, 5);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 1));
+
+        expect(events(), ['start', 'q25', 'q50', 'q75', 'complete']);
+        for (var i = 1; i < backend.progressRequests.length; i++) {
+          expect(watchedMs(i), greaterThanOrEqualTo(watchedMs(i - 1)));
+        }
+        expect(watchedMs(4), greaterThan(0));
+        for (final request in backend.progressRequests) {
+          expect(request.uri.query, startsWith('token=signed%2Btoken&'));
+          expect(request.hasBody, isFalse);
+          expect(request.contentType, isNull);
+        }
+      });
+    });
+
+    testWidgets('backgrounding flushes progress once', (tester) async {
+      await withClock(tester.binding.clock, () async {
+        await tester.pumpWidget(_visibleHost(const RahaVideoAd()));
+        await _pumpUntil(tester, () => backend.progressRequests.isNotEmpty);
+        await tester.pump(const Duration(seconds: 3));
+
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        await waitForEvents(tester, 2);
+        expect(events(), ['start', 'progress']);
+        expect(watchedMs(1), greaterThanOrEqualTo(3000));
+
+        await tester.pump(const Duration(seconds: 3));
+        expect(events(), ['start', 'progress']);
+
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      });
+    });
+
+    testWidgets('disposing mid-play reports progress', (tester) async {
+      await withClock(tester.binding.clock, () async {
+        await tester.pumpWidget(_visibleHost(const RahaVideoAd()));
+        await _pumpUntil(tester, () => backend.progressRequests.isNotEmpty);
+        await tester.pump(const Duration(seconds: 2));
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await waitForEvents(tester, 2);
+        expect(events(), ['start', 'progress']);
+        expect(watchedMs(1), greaterThanOrEqualTo(2000));
+      });
+    });
+
+    testWidgets('skip button appears after 5 seconds and reports skip',
+        (tester) async {
+      await withClock(tester.binding.clock, () async {
+        RahaAdInfo? skipped;
+        var clicks = 0;
+        await tester.pumpWidget(
+          _visibleHost(
+            RahaVideoAd(
+              skippable: true,
+              onSkipped: (info) => skipped = info,
+              onClick: (_) => clicks++,
+            ),
+          ),
+        );
+        await _pumpUntil(tester, () => backend.progressRequests.isNotEmpty);
+        await playFor(tester, 4);
+        expect(find.text('Skip'), findsNothing);
+
+        await playFor(tester, 2);
+        expect(find.text('Skip'), findsOneWidget);
+
+        await tester.tap(find.text('Skip'));
+        await waitForEvents(tester, 2);
+        expect(events(), ['start', 'skip']);
+        expect(watchedMs(backend.progressRequests.length - 1),
+            greaterThanOrEqualTo(5000));
+        expect(skipped?.adId, 'video-ad');
+        expect(clicks, 0);
+        expect(backend.clickRequests, isEmpty);
+        expect(find.text('Skip'), findsNothing);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 1));
+        expect(events(), ['start', 'skip']);
+      });
+    });
+
+    testWidgets('skip button is hidden unless skippable', (tester) async {
+      await withClock(tester.binding.clock, () async {
+        await tester.pumpWidget(_visibleHost(const RahaVideoAd()));
+        await _pumpUntil(tester, () => backend.progressRequests.isNotEmpty);
+        await playFor(tester, 6);
+        expect(find.text('Skip'), findsNothing);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await waitForEvents(tester, 2);
+      });
+    });
+
+    testWidgets('no progress requests without a videoProgressUrl',
+        (tester) async {
+      backend.includeVideoProgressUrl = false;
+      await withClock(tester.binding.clock, () async {
+        await tester.pumpWidget(_visibleHost(const RahaVideoAd()));
+        await _pumpUntil(tester, () => backend.impressionRequests.isNotEmpty);
+        await playTo(tester, 16);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump(const Duration(seconds: 1));
+        expect(backend.progressRequests, isEmpty);
+      });
+    });
+  });
+
   testWidgets('permanent impression 4xx does not retry', (tester) async {
     backend.impressionStatuses.add(400);
     var errors = 0;
@@ -466,6 +621,8 @@ final class _FakeAdBackend implements HttpClientAdapter {
   final adRequests = <({String path, Map<String, Object?> body})>[];
   final impressionRequests = <Uri>[];
   final clickRequests = <Uri>[];
+  final progressRequests = <({Uri uri, bool hasBody, Object? contentType})>[];
+  bool includeVideoProgressUrl = false;
   final noFillPlacements = <String>{};
   final failingPlacements = <String>{};
   final impressionStatuses = <int>[];
@@ -494,13 +651,24 @@ final class _FakeAdBackend implements HttpClientAdapter {
       if (failingPlacements.contains(placementId)) {
         return _json(500, const {'error': 'test failure'});
       }
-      return _json(200, _decision(placementId));
+      final decision = Map<String, Object?>.from(_decision(placementId));
+      if (!includeVideoProgressUrl) decision.remove('videoProgressUrl');
+      return _json(200, decision);
     }
     if (options.uri.path.startsWith('/tracking/impression/')) {
       impressionRequests.add(options.uri);
       final status =
           impressionStatuses.isEmpty ? 200 : impressionStatuses.removeAt(0);
       return _json(status, const {'isValid': true});
+    }
+    if (options.method == 'POST' &&
+        options.uri.path == '/tracking/video-progress') {
+      progressRequests.add((
+        uri: options.uri,
+        hasBody: requestStream != null,
+        contentType: options.headers[Headers.contentTypeHeader],
+      ));
+      return ResponseBody.fromString('', 204);
     }
     if (options.uri.path.startsWith('/tracking/click/')) {
       clickRequests.add(options.uri);
@@ -582,6 +750,7 @@ Map<String, Object?> _decision(String placementId) => switch (placementId) {
           'format': 'video',
           'impressionUrl': '/tracking/impression/video-ad',
           'clickTrackingUrl': '/tracking/click/video-ad',
+          'videoProgressUrl': '/tracking/video-progress?token=signed%2Btoken',
           'asset': {
             'url': 'video.mp4',
             'posterUrl': 'poster.jpg',
@@ -593,6 +762,13 @@ Map<String, Object?> _decision(String placementId) => switch (placementId) {
 final class _FakeVideoPlayer extends VideoPlayerPlatform {
   int _nextId = 0;
   final _streams = <int, StreamController<VideoEvent>>{};
+  Duration position = Duration.zero;
+
+  void emitCompleted() {
+    for (final stream in _streams.values) {
+      stream.add(VideoEvent(eventType: VideoEventType.completed));
+    }
+  }
 
   int get activePlayers => _streams.length;
   int get activeEventListeners =>
@@ -661,7 +837,7 @@ final class _FakeVideoPlayer extends VideoPlayerPlatform {
   Future<void> seekTo(int playerId, Duration position) async {}
 
   @override
-  Future<Duration> getPosition(int playerId) async => Duration.zero;
+  Future<Duration> getPosition(int playerId) async => position;
 
   @override
   Widget buildView(int playerId) => const ColoredBox(color: Colors.black);

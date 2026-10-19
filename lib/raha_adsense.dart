@@ -23,3 +23,4 @@ export 'src/widgets/raha_banner_ad.dart';
 export 'src/widgets/raha_interstitial_presenter.dart';
 export 'src/widgets/raha_native_ad.dart';
 export 'src/widgets/raha_video_ad.dart';
+export 'src/widgets/raha_video_progress_reporter.dart';

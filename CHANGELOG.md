@@ -4,6 +4,14 @@ All notable changes to this package are documented in this file.
 
 ## [Unreleased]
 
+- Report video ad watch time to the backend's `videoProgressUrl` (`start`,
+  `q25`, `q50`, `q75`, `complete`, `skip`, `progress`).
+- `RahaVideoAd.skippable` and `onSkipped`: optional skip button shown after
+  5 seconds of playback.
+- `RahaVideoProgressReporter` (video_player) and `RahaVideoProgressTracker`
+  (any player) for video ads played in a custom player.
+- Fix `RahaBannerAd` without `placementId` failing with `ambiguousPlacement`
+  when several banner placements share its size; the first one is used.
 - Prepare documentation and package metadata for pub.dev publication.
 - Clarify README usage examples and changelog release history.
 

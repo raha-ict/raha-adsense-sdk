@@ -78,6 +78,23 @@ void main() {
       expect(decision.clickTrackingUrl, isNull);
     }
   });
+
+  test('parses optional video progress URL on video decisions only', () {
+    final withUrl = RahaAdDecisionDto.fromJson({
+      ...videoDecisionJson,
+      'videoProgressUrl': '/tracking/video-progress?token=abc',
+    });
+    expect(withUrl.videoProgressUrl, '/tracking/video-progress?token=abc');
+
+    expect(
+        RahaAdDecisionDto.fromJson(videoDecisionJson).videoProgressUrl, isNull);
+
+    final banner = RahaAdDecisionDto.fromJson({
+      ...bannerDecisionJson,
+      'videoProgressUrl': '/tracking/video-progress?token=abc',
+    });
+    expect(banner.videoProgressUrl, isNull);
+  });
 }
 
 const bannerDecisionJson = <String, Object?>{

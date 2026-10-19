@@ -70,13 +70,59 @@ const RahaBannerAd(
 )
 ```
 
+If your app has several banner placements of the same size, the banner uses
+the first one in your inventory. Pass `placementId` to show a specific one:
+
+```dart
+const RahaBannerAd(
+  size: RahaBannerSize.leaderboard728x90,
+  placementId: 'your-placement-id',
+)
+```
+
 ### Video Ad
 
 ```dart
-const RahaVideoAd(
-  signals: {'genre': 'sports', 'playback_position': 'pre_roll'},
+RahaVideoAd(
+  signals: const {'genre': 'sports', 'playback_position': 'pre_roll'},
+  skippable: true, // show a Skip button after 5 seconds of playback
+  onSkipped: (info) => debugPrint('Skipped ${info.adId}'),
 )
 ```
+
+`RahaVideoAd` reports watch time automatically: playback start, the 25/50/75%
+milestones, completion, skips, and interrupted playback (pause, background,
+dispose). These reports are statistics only and are never billed.
+
+If you play a video ad from `RahaAdsense.adRequest(type: RahaAdFormat.video)`
+in your own `VideoPlayerController`, attach a `RahaVideoProgressReporter`:
+
+```dart
+final reporter = RahaVideoProgressReporter(ad, controller);
+// When the viewer presses your skip button:   reporter.skip();
+// When the app goes to the background:        reporter.flush();
+// When the player is disposed or replaced:    reporter.dispose();
+```
+
+For any other player (for example better_player), use
+`RahaVideoProgressTracker` and pass it the player's state on every player
+event:
+
+```dart
+final tracker = RahaVideoProgressTracker(ad);
+// On every player event:
+tracker.update(
+  isPlaying: value.isPlaying,
+  isBuffering: value.isBuffering,
+  position: value.position,
+  duration: value.duration,
+);
+// When the viewer presses skip:          tracker.skip();
+// When the ad is stopped or replaced:    tracker.dispose();
+```
+
+Watch time is attached to the ad's impression, so also call
+`ad.recordImpression()` once the ad is playing.
 
 ### Native Ad
 
@@ -142,7 +188,12 @@ app should retain this identifier across launches.
 - `RahaAdsense.requestByPlacementId(...)` — Request an ad response for a
   specific Raha placement ID.
 - `RahaBannerAd` — Widget for responsive banner ad placements.
-- `RahaVideoAd` — Widget for video ad placements.
+- `RahaVideoAd` — Widget for video ad placements, with watch-time reporting
+  and an optional skip button.
+- `RahaVideoProgressReporter` — Watch-time reporting for video ads played in
+  your own `VideoPlayerController`.
+- `RahaVideoProgressTracker` — Watch-time reporting for video ads played in
+  any other player.
 - `RahaNativeAd` — Widget for native ad rendering.
 - `RahaInterstitialPresenter.show(...)` — Display an interstitial ad response.
 

@@ -1,3 +1,6 @@
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/intl.dart';
 import 'package:raha_adsense/src/config/raha_adsense_config.dart';
@@ -259,6 +262,55 @@ void main() {
     expect(result.isValid, isTrue);
     expect(result.redirectUrl, 'https://advertiser.example.com/path');
   });
+
+  test('video progress is a bodyless POST with event and watchedMs', () async {
+    final adapter = _CapturingAdapter();
+    final dio = buildRahaDio(
+      RahaAdsenseConfig.forTesting(
+        appId: '743e8c4b-08e0-4152-877e-e035f7d92d9a',
+        endpoints: RahaAdsenseEndpoints.production,
+        deviceType: 'phone',
+        os: 'android',
+      ),
+    )..httpClientAdapter = adapter;
+
+    await RahaAdsenseApi(dio: dio).trackVideoProgress(
+      Uri.parse('https://api.example.test/tracking/video-progress?token=a%2Bb'),
+      event: 'q50',
+      watchedMs: 10120,
+    );
+
+    final request = adapter.requests.single;
+    expect(request.options.method, 'POST');
+    expect(
+      request.options.uri.toString(),
+      'https://api.example.test/tracking/video-progress'
+      '?token=a%2Bb&event=q50&watchedMs=10120',
+    );
+    expect(request.hasBody, isFalse);
+    expect(request.options.contentType, isNull);
+    expect(
+      request.options.headers.keys.map((key) => key.toLowerCase()),
+      isNot(contains('content-type')),
+    );
+  });
+}
+
+final class _CapturingAdapter implements HttpClientAdapter {
+  final requests = <({RequestOptions options, bool hasBody})>[];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add((options: options, hasBody: requestStream != null));
+    return ResponseBody.fromString('', 204);
+  }
+
+  @override
+  void close({bool force = false}) {}
 }
 
 DateTime _nextTimeAt({

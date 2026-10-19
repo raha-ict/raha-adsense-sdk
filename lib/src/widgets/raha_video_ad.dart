@@ -11,22 +11,27 @@ import '../core/viewability_policy.dart';
 import '../errors/raha_adsense_exception.dart';
 import '../models/ad_response.dart';
 import '../models/models.dart';
+import 'raha_video_progress_reporter.dart';
 import 'visible_ad_request_scheduler.dart';
 
 /// A widget that displays a Raha video ad.
 ///
 /// The ad loads automatically and plays once it is ready. It tracks viewability
-/// before reporting an impression and supports tap-to-click behavior.
+/// before reporting an impression, reports watch time, and supports
+/// tap-to-click behavior. When [skippable] is `true`, a skip button appears
+/// after 5 seconds of playback.
 class RahaVideoAd extends StatefulWidget {
   const RahaVideoAd({
     super.key,
     this.signals = const <String, Object?>{},
     this.language,
     this.differenceTime,
+    this.skippable = false,
     this.onLoaded,
     this.onImpression,
     this.onCompleted,
     this.onClick,
+    this.onSkipped,
     this.onError,
   });
 
@@ -39,6 +44,9 @@ class RahaVideoAd extends StatefulWidget {
   /// Optional time offset for generated day and time request signals.
   final Duration? differenceTime;
 
+  /// Whether to show a skip button after 5 seconds of playback.
+  final bool skippable;
+
   /// Called when the video ad has loaded successfully.
   final ValueChanged<RahaAdInfo>? onLoaded;
 
@@ -50,6 +58,9 @@ class RahaVideoAd extends StatefulWidget {
 
   /// Called when the user taps the video ad.
   final ValueChanged<RahaAdInfo>? onClick;
+
+  /// Called when the viewer presses the skip button.
+  final ValueChanged<RahaAdInfo>? onSkipped;
 
   /// Called when there is an error loading, displaying, or tracking the ad.
   final ValueChanged<RahaAdsException>? onError;
@@ -64,6 +75,7 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
   RahaAdRequestLogContext? _activeRequestContext;
   RahaVideoAdResponse? _ad;
   VideoPlayerController? _controller;
+  RahaVideoProgressReporter? _progressReporter;
   bool _noFill = false;
   bool _foreground = true;
   bool _impressionRecorded = false;
@@ -71,6 +83,8 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
   bool _impressionAbandoned = false;
   int _impressionAttempts = 0;
   bool _completed = false;
+  bool _canSkip = false;
+  bool _skipped = false;
   bool _lastPlayingState = false;
   bool _wasPlayingBeforeBackground = false;
   double _visibleFraction = 0;
@@ -96,6 +110,7 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
     if (!_foreground) {
+      _progressReporter?.flush();
       _wasPlayingBeforeBackground = _controller?.value.isPlaying ?? false;
       _controller?.pause();
     } else if (_wasPlayingBeforeBackground) {
@@ -120,6 +135,7 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
   void _reset() {
     _cancelToken.cancel();
     _cancelToken = CancelToken();
+    _disposeProgressReporter();
     _controller?.removeListener(_onVideoChanged);
     _controller?.dispose();
     _controller = null;
@@ -130,6 +146,8 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
     _impressionAbandoned = false;
     _impressionAttempts = 0;
     _completed = false;
+    _canSkip = false;
+    _skipped = false;
   }
 
   Future<bool> _load(RahaAdRequestLogContext requestContext) async {
@@ -161,7 +179,9 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
         ..setLooping(false)
         ..addListener(_onVideoChanged);
       final oldController = _controller;
+      _disposeProgressReporter();
       oldController?.removeListener(_onVideoChanged);
+      _progressReporter = RahaVideoProgressReporter(ad, controller);
       setState(() {
         _ad = ad;
         _controller = controller;
@@ -171,6 +191,8 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
         _impressionAbandoned = false;
         _impressionAttempts = 0;
         _completed = false;
+        _canSkip = false;
+        _skipped = false;
         _lastPlayingState = false;
       });
       oldController?.dispose();
@@ -220,10 +242,28 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
             child: ColoredBox(color: Colors.black),
           );
         }
-        return GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: () => _handleClick(ad),
-          child: _buildVideoSurface(controller),
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => _handleClick(ad),
+              child: _buildVideoSurface(controller),
+            ),
+            if (_canSkip)
+              PositionedDirectional(
+                end: 12,
+                bottom: 12,
+                child: TextButton(
+                  onPressed: () => _handleSkip(ad, controller),
+                  style: TextButton.styleFrom(
+                    backgroundColor: Colors.black54,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Skip'),
+                ),
+              ),
+          ],
         );
       },
     );
@@ -257,7 +297,28 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
       _completed = true;
       widget.onCompleted?.call(ad.info);
     }
+    _updateSkipButton();
     _evaluateViewability();
+  }
+
+  void _updateSkipButton() {
+    final canSkip = widget.skippable &&
+        !_completed &&
+        !_skipped &&
+        (_progressReporter?.watched ?? Duration.zero) >= videoSkipAfter;
+    if (canSkip != _canSkip) setState(() => _canSkip = canSkip);
+  }
+
+  void _handleSkip(RahaVideoAdResponse ad, VideoPlayerController controller) {
+    if (_skipped) return;
+    _progressReporter?.skip();
+    controller.pause();
+    setState(() {
+      _skipped = true;
+      _canSkip = false;
+    });
+    _debugLog('event=video_skipped placementId=${ad.info.placementId}');
+    widget.onSkipped?.call(ad.info);
   }
 
   void _evaluateViewability() {
@@ -342,7 +403,13 @@ class _RahaVideoAdState extends State<RahaVideoAd> with WidgetsBindingObserver {
         error.code == RahaAdsErrorCode.rateLimited;
   }
 
+  void _disposeProgressReporter() {
+    _progressReporter?.dispose();
+    _progressReporter = null;
+  }
+
   void _disposeController() {
+    _disposeProgressReporter();
     _controller?.removeListener(_onVideoChanged);
     _controller?.dispose();
     _controller = null;

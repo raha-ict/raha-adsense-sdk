@@ -40,6 +40,34 @@ void main() {
     expect(server.requestedPlacementIds, contains('banner-placement'));
   });
 
+  test('banner by size uses the first placement of that size', () async {
+    final runtime = await _runtime(server);
+    addTearDown(runtime.dispose);
+
+    final ad = await runtime.requestBannerAd(
+      size: RahaBannerSize.mobile320x50,
+      signals: const {},
+    );
+
+    expect(ad?.info.placementId, 'banner-placement');
+    expect(server.requestedPlacementIds, ['banner-placement']);
+  });
+
+  test('banner placement id selects among placements of the same size',
+      () async {
+    final runtime = await _runtime(server);
+    addTearDown(runtime.dispose);
+
+    final ad = await runtime.requestAdByPlacementId(
+      placementId: 'banner-placement-2',
+      signals: const {},
+    );
+
+    expect(ad, isA<RahaBannerAdResponse>());
+    expect(ad!.info.placementId, 'banner-placement-2');
+    expect(server.requestedPlacementIds, ['banner-placement-2']);
+  });
+
   test('explicit placement requests remain caller-controlled', () async {
     final runtime = await _runtime(server, enableDebugLogs: true);
     addTearDown(runtime.dispose);
@@ -400,6 +428,13 @@ const _inventoryJson = <String, Object?>{
         {
           'id': 'banner-placement',
           'name': 'Banner',
+          'format': 'banner',
+          'size': '320x50',
+          'currency': 'AFN',
+        },
+        {
+          'id': 'banner-placement-2',
+          'name': 'Second Banner',
           'format': 'banner',
           'size': '320x50',
           'currency': 'AFN',

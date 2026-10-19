@@ -228,6 +228,32 @@ final class RahaAdsenseApi {
     }
   }
 
+  /// Report video playback progress to a `videoProgressUrl`.
+  ///
+  /// Sends `POST {uri}&event=...&watchedMs=...` with no body and no
+  /// Content-Type header.
+  Future<void> trackVideoProgress(
+    Uri uri, {
+    required String event,
+    required int watchedMs,
+    CancelToken? cancelToken,
+  }) async {
+    final trackedUri = _appendQuery(uri, {
+      'event': event,
+      'watchedMs': '$watchedMs',
+    });
+    final requestOptions = Options(method: 'POST').compose(
+      _dio.options,
+      trackedUri.toString(),
+      cancelToken: cancelToken,
+    )..contentType = null;
+    final response = await _guardNetwork(
+      () => _dio.fetch<String>(requestOptions),
+    );
+    if (response.statusCode == 204) return;
+    _requireStatus(response, 200);
+  }
+
   Future<RahaTrackingResult> _track(
     Uri uri, {
     required String eventId,
@@ -674,13 +700,22 @@ void _logMalformedTracking(Response<dynamic> response, String expectedType) {
 }
 
 Uri _appendEventId(Uri uri, String eventId) {
+  return _appendQuery(uri, {'eventId': eventId});
+}
+
+/// Append query parameters without re-encoding the existing query, so signed
+/// tracking tokens are sent exactly as the server issued them.
+Uri _appendQuery(Uri uri, Map<String, String> parameters) {
   final withoutFragment = uri.removeFragment().toString();
   final separator = uri.hasQuery ? '&' : '?';
   final fragment = uri.hasFragment ? '#${uri.fragment}' : '';
-  return Uri.parse(
-    '$withoutFragment${separator}eventId='
-    '${Uri.encodeQueryComponent(eventId)}$fragment',
-  );
+  final query = parameters.entries
+      .map(
+        (entry) => '${Uri.encodeQueryComponent(entry.key)}='
+            '${Uri.encodeQueryComponent(entry.value)}',
+      )
+      .join('&');
+  return Uri.parse('$withoutFragment$separator$query$fragment');
 }
 
 bool _isRedirectStatus(int? statusCode) {

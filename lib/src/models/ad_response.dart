@@ -77,13 +77,22 @@ final class RahaVideoAdResponse extends RahaAdResponse {
     required this.videoUrl,
     required this.posterUrl,
     required this.duration,
+    required this.hasProgressTracking,
+    required Future<void> Function(RahaVideoProgressEvent, Duration)
+        reportProgress,
     required super.recordImpression,
     required super.openClick,
-  }) : super._();
+  })  : _reportProgress = reportProgress,
+        super._();
 
   final Uri videoUrl;
   final Uri? posterUrl;
   final Duration duration;
+
+  /// `true` when the ad reports watch time to the Raha backend.
+  final bool hasProgressTracking;
+
+  final Future<void> Function(RahaVideoProgressEvent, Duration) _reportProgress;
 }
 
 final class RahaInterstitialAdResponse extends RahaAdResponse {
@@ -157,6 +166,9 @@ RahaVideoAdResponse buildRahaVideoAdResponse({
   required Uri videoUrl,
   required Uri? posterUrl,
   required Duration duration,
+  required bool hasProgressTracking,
+  required Future<void> Function(RahaVideoProgressEvent, Duration)
+      reportProgress,
   required Future<void> Function() recordImpression,
   required Future<void> Function() openClick,
 }) {
@@ -166,9 +178,20 @@ RahaVideoAdResponse buildRahaVideoAdResponse({
     videoUrl: videoUrl,
     posterUrl: posterUrl,
     duration: duration,
+    hasProgressTracking: hasProgressTracking,
+    reportProgress: reportProgress,
     recordImpression: recordImpression,
     openClick: openClick,
   );
+}
+
+/// Report a playback event to the video ad's `videoProgressUrl`.
+Future<void> reportRahaVideoProgress(
+  RahaVideoAdResponse ad,
+  RahaVideoProgressEvent event,
+  Duration watched,
+) {
+  return ad._reportProgress(event, watched);
 }
 
 RahaInterstitialAdResponse buildRahaInterstitialAdResponse({

@@ -352,6 +352,11 @@ final class RahaAdsenseRuntime {
     }
     final clickTrackingUrl = decision.clickTrackingUrl?.trim();
     final impressionUrl = decision.impressionUrl?.trim();
+    final videoProgressUri = _resolveVideoProgressUri(
+      decision,
+      placement,
+      requestContext,
+    );
     return RahaResolvedAd(
       info: RahaAdInfo(
         adId: decision.id,
@@ -368,7 +373,31 @@ final class RahaAdsenseRuntime {
       impressionEventId: _uuid.v4(),
       isClickable: clickTrackingUrl != null && clickTrackingUrl.isNotEmpty,
       requestContext: requestContext,
+      videoProgressUri: videoProgressUri,
     );
+  }
+
+  /// Watch time is statistics only, so an unusable progress URL drops
+  /// progress reporting instead of the whole ad.
+  Uri? _resolveVideoProgressUri(
+    RahaAdDecisionDto decision,
+    RahaPlacement placement,
+    RahaAdRequestLogContext requestContext,
+  ) {
+    final videoProgressUrl = decision.videoProgressUrl?.trim();
+    if (videoProgressUrl == null || videoProgressUrl.isEmpty) return null;
+    try {
+      return _resolver.resolveTracking(videoProgressUrl);
+    } on RahaAdsException catch (error) {
+      _debugLog(
+        'event=video_progress_url_invalid ${requestContext.fields(
+          placementId: placement.id,
+          format: decision.format.publicFormat.name,
+          visitorIdHash: visitorIdLogFingerprint,
+        )} error=${_safeErrorSummary(error)}',
+      );
+      return null;
+    }
   }
 
   RahaAdResponse? _buildAdResponse(
@@ -446,6 +475,10 @@ final class RahaAdsenseRuntime {
       videoUrl: _resolver.resolveAsset(asset.url),
       posterUrl: _optionalAssetUrl(asset.posterUrl),
       duration: Duration(seconds: asset.duration),
+      hasProgressTracking: resolved.videoProgressUri != null,
+      reportProgress: resolved.videoProgressUri == null
+          ? (_, __) async {}
+          : (event, watched) => _reportVideoProgress(resolved, event, watched),
       recordImpression: resolved.impressionUri == null
           ? () async {}
           : () => _recordImpression(resolved),
@@ -624,6 +657,44 @@ final class RahaAdsenseRuntime {
         'status/error=${status ?? _safeErrorSummary(error)}',
       );
       rethrow;
+    }
+  }
+
+  Future<void> _reportVideoProgress(
+    RahaResolvedAd ad,
+    RahaVideoProgressEvent event,
+    Duration watched,
+  ) async {
+    final videoProgressUri = ad.videoProgressUri;
+    if (videoProgressUri == null) return;
+    final fields = ad.requestContext.fields(
+      placementId: ad.info.placementId,
+      format: ad.info.format.name,
+      visitorIdHash: visitorIdLogFingerprint,
+    );
+    final watchedMs = watched.inMilliseconds;
+    _debugLog(
+      'event=video_progress_attempt $fields '
+      'progressEvent=${event.wireValue} watchedMs=$watchedMs',
+    );
+    try {
+      await _api.trackVideoProgress(
+        videoProgressUri,
+        event: event.wireValue,
+        watchedMs: watchedMs,
+      );
+      _debugLog(
+        'event=video_progress_success $fields '
+        'progressEvent=${event.wireValue} watchedMs=$watchedMs',
+      );
+    } on Object catch (error) {
+      // Watch time is statistics only; a lost ping is recovered by the next.
+      final status = error is RahaAdsException ? error.statusCode : null;
+      _debugLog(
+        'event=video_progress_failure $fields '
+        'progressEvent=${event.wireValue} watchedMs=$watchedMs '
+        'status/error=${status ?? _safeErrorSummary(error)}',
+      );
     }
   }
 

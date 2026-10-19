@@ -21,6 +21,19 @@ enum RahaInventoryPlacementFormat {
 /// Public ad formats supported by the Raha SDK.
 enum RahaAdFormat { banner, video, interstitial, native }
 
+/// Playback events reported to a video ad's `videoProgressUrl`.
+enum RahaVideoProgressEvent {
+  start,
+  q25,
+  q50,
+  q75,
+  complete,
+  skip,
+  progress;
+
+  String get wireValue => name;
+}
+
 enum RahaAdDecisionFormat {
   banner,
   video,
@@ -197,6 +210,7 @@ final class RahaAdDecisionDto {
     required this.impressionUrl,
     required this.clickTrackingUrl,
     required this.asset,
+    this.videoProgressUrl,
   });
 
   factory RahaAdDecisionDto.fromJson(Map<String, Object?> json) {
@@ -228,9 +242,16 @@ final class RahaAdDecisionDto {
     return RahaAdDecisionDto(
       id: _nonEmptyString(json['id'], 'id'),
       format: format,
-      impressionUrl: _optionalNonEmptyString(json['impressionUrl'], 'impressionUrl'),
+      impressionUrl:
+          _optionalNonEmptyString(json['impressionUrl'], 'impressionUrl'),
       clickTrackingUrl:
           _optionalNonEmptyString(json['clickTrackingUrl'], 'clickTrackingUrl'),
+      videoProgressUrl: format == RahaAdDecisionFormat.video
+          ? _optionalNonEmptyString(
+              json['videoProgressUrl'],
+              'videoProgressUrl',
+            )
+          : null,
       asset: asset,
     );
   }
@@ -239,6 +260,7 @@ final class RahaAdDecisionDto {
   final RahaAdDecisionFormat format;
   final String? impressionUrl;
   final String? clickTrackingUrl;
+  final String? videoProgressUrl;
   final RahaAdAssetDto asset;
 }
 
@@ -297,12 +319,14 @@ final class RahaResolvedAd {
     required this.impressionEventId,
     required this.isClickable,
     required this.requestContext,
+    this.videoProgressUri,
   });
 
   final RahaAdInfo info;
   final RahaAdDecisionDto decision;
   final Uri? impressionUri;
   final Uri? clickTrackingUri;
+  final Uri? videoProgressUri;
   final String impressionEventId;
   final bool isClickable;
   final RahaAdRequestLogContext requestContext;

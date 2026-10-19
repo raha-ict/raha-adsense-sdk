@@ -13,3 +13,6 @@ const videoVisibleFraction = 0.5;
 /// The minimum duration that a video ad must remain visible before recording
 /// an impression.
 const videoVisibleDuration = Duration(seconds: 2);
+
+/// The watch time after which a skippable video ad shows its skip button.
+const videoSkipAfter = Duration(seconds: 5);
