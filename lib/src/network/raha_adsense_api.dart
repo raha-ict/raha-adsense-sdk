@@ -74,6 +74,7 @@ final class RahaAdsenseApi {
     required String visitorIdLogFingerprint,
     required String format,
     required RahaAdRequestLogContext requestContext,
+    String? adToken,
     bool debugLogs = false,
     CancelToken? cancelToken,
   }) async {
@@ -111,6 +112,11 @@ final class RahaAdsenseApi {
           requestPath,
           data: encoded,
           cancelToken: cancelToken,
+          // Set per call, never by an interceptor: this client also follows
+          // tracking and click URLs, which must not receive the token.
+          options: adToken == null
+              ? null
+              : Options(headers: {'Authorization': 'Bearer $adToken'}),
         ),
         cancelToken: cancelToken,
       ),

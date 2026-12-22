@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:dio/dio.dart';
@@ -11,6 +12,7 @@ import '../config/raha_adsense_config.dart';
 import '../errors/raha_adsense_exception.dart';
 import '../models/ad_response.dart';
 import '../models/models.dart';
+import '../network/ad_token_source.dart';
 import '../network/raha_adsense_api.dart';
 import '../network/url_resolver.dart';
 import 'placement_registry.dart';
@@ -25,12 +27,15 @@ final class RahaAdsenseRuntime {
     required this.visitorId,
     RahaAdsenseApi? api,
     RahaUrlResolver? resolver,
-  })  : _api = api ?? RahaAdsenseApi(dio: buildRahaDio(config)),
+    RahaAdTokenSource? tokenSource,
+  })  : _tokenSource = tokenSource,
+        _api = api ?? RahaAdsenseApi(dio: buildRahaDio(config)),
         _resolver = resolver ?? RahaUrlResolver(config.endpoints);
 
   final RahaAdsenseConfig config;
   final String visitorId;
   final RahaAdsenseApi _api;
+  final RahaAdTokenSource? _tokenSource;
   final RahaUrlResolver _resolver;
   final Uuid _uuid = const Uuid();
 
@@ -44,6 +49,21 @@ final class RahaAdsenseRuntime {
   Future<void> initialize({CancelToken? cancelToken}) async {
     _validateAppId(config.appId);
     await _getRegistry(cancelToken: cancelToken);
+    // Warm up so the first ad does not wait; a failure never fails setup.
+    final placements = _registry?.app.placements;
+    if (placements != null && placements.isNotEmpty) {
+      unawaited(_adToken(placements.first.id));
+    }
+  }
+
+  Future<String?> _adToken(String placementId) async {
+    final source = _tokenSource;
+    final registry = _registry;
+    if (source == null || registry == null) return null;
+    return source.tokenFor(
+      placementId,
+      [for (final placement in registry.app.placements) placement.id],
+    );
   }
 
   String get visitorIdLogFingerprint =>
@@ -245,6 +265,7 @@ final class RahaAdsenseRuntime {
   void dispose() {
     _disposed = true;
     _api.dispose();
+    _tokenSource?.dispose();
   }
 
   Future<RahaAdDecisionDto?> _requestDecision({
@@ -262,7 +283,9 @@ final class RahaAdsenseRuntime {
       rahaAdsDebugLog('event=request_start $contextFields');
     }
     try {
+      final adToken = await _adToken(placement.id);
       return await _api.requestAd(
+        adToken: adToken,
         placementId: placement.id,
         signals: signals,
         visitorId: visitorId,

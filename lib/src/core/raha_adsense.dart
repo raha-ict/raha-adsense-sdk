@@ -4,6 +4,8 @@ import '../config/raha_adsense_config.dart';
 import '../errors/raha_adsense_exception.dart';
 import '../models/ad_response.dart';
 import '../models/models.dart';
+import '../network/ad_token_source.dart';
+import '../network/raha_adsense_api.dart';
 import 'click_opener.dart';
 import 'raha_adsense_runtime.dart';
 
@@ -37,16 +39,28 @@ abstract final class RahaAdsense {
     if (visitorId.trim().isEmpty) {
       throw ArgumentError.value(visitorId, 'visitorId', 'Must not be empty.');
     }
+    final config = RahaAdsenseConfig.production(
+      appId: appId,
+      deviceType: deviceType,
+      os: os,
+      clickOpener: clickOpener,
+      enableDebugLogs: enableDebugLogs,
+      environment: environment,
+    );
     final runtime = RahaAdsenseRuntime(
-      config: RahaAdsenseConfig.production(
-        appId: appId,
-        deviceType: deviceType,
-        os: os,
-        clickOpener: clickOpener,
-        enableDebugLogs: enableDebugLogs,
-        environment: environment,
-      ),
+      config: config,
       visitorId: visitorId,
+      // Android only for now; iOS needs App Attest. Debug builds always fail
+      // the check, so they would only spend quota.
+      tokenSource: kReleaseMode &&
+              !kIsWeb &&
+              defaultTargetPlatform == TargetPlatform.android
+          ? RahaAdTokenSource(
+              dio: buildRahaDio(config),
+              appId: appId,
+              debugLogs: config.enableDebugLogs,
+            )
+          : null,
     );
     try {
       await runtime.initialize();

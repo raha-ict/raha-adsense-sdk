@@ -4,6 +4,9 @@ All notable changes to this package are documented in this file.
 
 ## [Unreleased]
 
+- Android release builds installed from Google Play prove the app is genuine
+  (Play Integrity) and send a short-lived token with ad requests. The package
+  now contains Android code and needs `minSdk` 23.
 - Report video ad watch time to the backend's `videoProgressUrl` (`start`,
   `q25`, `q50`, `q75`, `complete`, `skip`, `progress`).
 - `RahaVideoAd.skippable` and `onSkipped`: optional skip button shown after
