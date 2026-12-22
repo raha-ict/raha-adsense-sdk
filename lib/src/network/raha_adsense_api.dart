@@ -38,20 +38,29 @@ Dio buildRahaDio(RahaAdsenseConfig config) {
 /// This client centralizes request serialization, response validation, and
 /// retry behavior for the Raha SDK.
 final class RahaAdsenseApi {
-  RahaAdsenseApi({required Dio dio}) : _dio = dio;
+  RahaAdsenseApi({required Dio dio, this.testMode = false}) : _dio = dio;
 
   final Dio _dio;
+
+  /// Uses the sample-ad routes, which need no token and bill nothing.
+  final bool testMode;
+
+  String get _base => '/api/v1/ad-requests${testMode ? '/test' : ''}';
 
   /// Fetch the publisher inventory from the Raha backend.
   ///
   /// This returns the configured list of apps, placements, and ad formats.
   Future<RahaInventoryResponse> fetchInventory({
+    String? adToken,
     CancelToken? cancelToken,
   }) async {
     final response = await _guardNetwork(
       () => _dio.get<String>(
-        '/api/v1/ad-requests/public/inventory',
+        testMode ? '$_base/inventory' : '$_base/public/inventory',
         cancelToken: cancelToken,
+        options: adToken == null
+            ? null
+            : Options(headers: {'Authorization': 'Bearer $adToken'}),
       ),
     );
     _requireStatus(response, 200);
@@ -90,8 +99,7 @@ final class RahaAdsenseApi {
       );
     }
 
-    final requestPath =
-        '/api/v1/ad-requests/request/${Uri.encodeComponent(placementId)}';
+    final requestPath = '$_base/request/${Uri.encodeComponent(placementId)}';
     final requestUrl = Uri.parse(_dio.options.baseUrl).resolve(requestPath);
     if (debugLogs) {
       rahaAdsDebugLog(

@@ -13,12 +13,9 @@ final class RahaAdsenseConfig {
     required this.os,
     this.clickOpener,
     bool? enableDebugLogs,
+    this.useTestAds = false,
     RahaAdsenseEnvironment environment = RahaAdsenseEnvironment.production,
-  })  : endpoints = switch (environment) {
-          RahaAdsenseEnvironment.production => RahaAdsenseEndpoints.production,
-          RahaAdsenseEnvironment.development =>
-            RahaAdsenseEndpoints.development,
-        },
+  })  : endpoints = _endpointsFor(environment, useTestAds),
         enableDebugLogs = enableDebugLogs ?? kDebugMode,
         requestTimeout = const Duration(seconds: 9);
 
@@ -30,6 +27,7 @@ final class RahaAdsenseConfig {
     this.os = 'unknown',
     this.clickOpener,
     this.enableDebugLogs = false,
+    this.useTestAds = false,
     this.requestTimeout = const Duration(seconds: 9),
   });
 
@@ -39,5 +37,19 @@ final class RahaAdsenseConfig {
   final RahaClickOpener? clickOpener;
   final RahaAdsenseEndpoints endpoints;
   final bool enableDebugLogs;
+
+  /// Serve sample ads from the test routes: no token, nothing billable.
+  final bool useTestAds;
   final Duration requestTimeout;
+
+  static RahaAdsenseEndpoints _endpointsFor(
+    RahaAdsenseEnvironment environment,
+    bool useTestAds,
+  ) {
+    final endpoints = switch (environment) {
+      RahaAdsenseEnvironment.production => RahaAdsenseEndpoints.production,
+      RahaAdsenseEnvironment.development => RahaAdsenseEndpoints.development,
+    };
+    return useTestAds ? endpoints.forTestAds : endpoints;
+  }
 }

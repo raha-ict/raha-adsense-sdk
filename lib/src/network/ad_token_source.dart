@@ -14,8 +14,6 @@ typedef RahaAttestor = Future<String?> Function(
 );
 
 const _channel = MethodChannel('raha_adsense/play_integrity');
-// The server covers at most this many placements with one token.
-const _maxPlacements = 20;
 // Longest an ad request waits for a first token; the mint carries on after it.
 const _maxWait = Duration(seconds: 2);
 // A token this close to expiring is replaced in the background.
@@ -49,50 +47,49 @@ final class RahaAdTokenSource {
   final bool debugLogs;
 
   String? _token;
-  List<String> _covered = const [];
   DateTime? _expiresAt;
   DateTime? _retryAt;
   Future<void>? _pending;
+  bool _slowMint = false;
   int _failures = 0;
 
-  Future<String?> tokenFor(
-    String placementId,
-    List<String> appPlacementIds,
-  ) async {
-    // shortcut: one token for the first 20 placements; mint per group once an
-    // app has more.
-    // Sorted so the same 20 are picked however inventory orders them.
-    final covered =
-        (List.of(appPlacementIds)..sort()).take(_maxPlacements).toList();
-    if (!covered.contains(placementId)) return null;
-
-    final current = _cachedFor(placementId);
+  /// A usable token, or null. The token covers every placement of the app.
+  Future<String?> token() async {
+    final current = _cached;
     final expiring = current != null &&
         !clock.now().isBefore(_expiresAt!.subtract(_refreshAhead));
     if ((current == null || expiring) && !_backingOff) {
       // One mint at a time: each spends a nonce and Play Integrity quota.
-      _pending ??= _mint(covered).whenComplete(() {
-        _pending = null;
-      });
-      // Only a request with no usable token waits.
-      if (current == null) {
-        await _pending!.timeout(_maxWait, onTimeout: () {});
+      if (_pending == null) {
+        _slowMint = false;
+        _pending = _mint().whenComplete(() {
+          _pending = null;
+        });
+      }
+      // Only a request with no usable token waits, and only until one caller
+      // has waited the full time: a hung mint must not delay every later ad.
+      if (current == null && !_slowMint) {
+        await _pending!.timeout(_maxWait, onTimeout: () => _slowMint = true);
       }
     }
-    return _cachedFor(placementId);
+    return _cached;
+  }
+
+  /// Forgets the token after the server refused it, for example because it
+  /// was revoked. The next call mints a new one, unless it is backing off.
+  void invalidate() {
+    _token = null;
+    _expiresAt = null;
   }
 
   void dispose() => _dio.close(force: true);
 
-  String? _cachedFor(String placementId) => _expiresAt != null &&
-          clock.now().isBefore(_expiresAt!) &&
-          _covered.contains(placementId)
-      ? _token
-      : null;
+  String? get _cached =>
+      _expiresAt != null && clock.now().isBefore(_expiresAt!) ? _token : null;
 
   bool get _backingOff => _retryAt != null && clock.now().isBefore(_retryAt!);
 
-  Future<void> _mint(List<String> placementIds) async {
+  Future<void> _mint() async {
     try {
       final challenge = await _post(
         '/api/v1/ad-requests/token/challenge',
@@ -111,7 +108,6 @@ final class RahaAdTokenSource {
       // Never retried as is: the server has already used the nonce up.
       final body = await _post('/api/v1/ad-requests/token', {
         'appId': appId,
-        'placementIds': placementIds,
         'platform': 'android',
         'nonce': nonce,
         'attestation': attestation,
@@ -119,7 +115,6 @@ final class RahaAdTokenSource {
       final token = body['token'] as String;
       _expiresAt = clock.now().add(_lifetime(token) - _expiryMargin);
       _token = token;
-      _covered = placementIds;
       _retryAt = null;
       _failures = 0;
     } on MissingPluginException {

@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:raha_adsense/src/config/raha_adsense_config.dart';
 import 'package:raha_adsense/src/config/raha_adsense_endpoints.dart';
 import 'package:raha_adsense/src/core/raha_adsense_runtime.dart';
+import 'package:raha_adsense/src/errors/raha_adsense_exception.dart';
 import 'package:raha_adsense/src/models/models.dart';
 import 'package:raha_adsense/src/network/ad_token_source.dart';
 import 'package:raha_adsense/src/network/raha_adsense_api.dart';
@@ -24,6 +25,7 @@ final _token = 'h.${base64Url.encode(utf8.encode(jsonEncode({
 final class _Server implements HttpClientAdapter {
   final requests = <RequestOptions>[];
   int mintStatus = 200;
+  int adStatus = 204;
   String? cloudProjectNumber = '123456789012';
 
   Iterable<RequestOptions> to(String suffix) =>
@@ -71,6 +73,7 @@ final class _Server implements HttpClientAdapter {
             ],
           },
         ),
+      _ when path.contains('/request/') => (adStatus, ''),
       _ => (204, ''),
     };
     return ResponseBody.fromString(jsonEncode(body), status);
@@ -106,8 +109,7 @@ void main() {
             },
       );
 
-  Future<String?> ask(RahaAdTokenSource tokens) =>
-      tokens.tokenFor('banner-placement', const ['banner-placement']);
+  Future<String?> ask(RahaAdTokenSource tokens) => tokens.token();
 
   Future<void> requestAd(RahaAdTokenSource tokens) async {
     final runtime = RahaAdsenseRuntime(
@@ -128,13 +130,12 @@ void main() {
     );
   }
 
-  test('sends the token on the ad request and nowhere else', () async {
+  test('sends the token on inventory and ad requests, nowhere else', () async {
     await requestAd(source());
 
     final mint = server.to('/ad-requests/token').single;
     expect(mint.data, {
       'appId': _appId,
-      'placementIds': ['banner-placement'],
       'platform': 'android',
       'nonce': 'n',
       'attestation': 'proof-n-123456789012',
@@ -142,7 +143,8 @@ void main() {
     for (final request in server.requests) {
       expect(
         request.headers['Authorization'],
-        request.path.endsWith('/request/banner-placement')
+        request.path.endsWith('/request/banner-placement') ||
+                request.path.endsWith('/public/inventory')
             ? 'Bearer $_token'
             : isNull,
       );
@@ -200,12 +202,72 @@ void main() {
     });
   });
 
-  test('mints again for a placement the token does not cover', () async {
+  test('mints once for the whole app, naming no placements', () async {
     final tokens = source();
     await ask(tokens);
-    await tokens.tokenFor('new-placement', const ['new-placement']);
+    await ask(tokens);
+
+    expect(attestations, 1);
+    expect(server.to('/ad-requests/token').single.data,
+        isNot(contains('placementIds')));
+  });
+
+  test('mints a new token after the old one is forgotten', () async {
+    final tokens = source();
+    await ask(tokens);
+    tokens.invalidate();
+    await ask(tokens);
 
     expect(attestations, 2);
+  });
+
+  test('forgets the token when an ad request is refused with 401', () async {
+    server.adStatus = 401;
+    final tokens = source();
+    await expectLater(requestAd(tokens), throwsA(isA<RahaAdsException>()));
+    server.adStatus = 204;
+    await requestAd(tokens);
+
+    expect(attestations, 2);
+  });
+
+  test('keeps the token when the ad request fails another way', () async {
+    server.adStatus = 429;
+    final tokens = source();
+    await expectLater(requestAd(tokens), throwsA(isA<RahaAdsException>()));
+    server.adStatus = 204;
+    await requestAd(tokens);
+
+    expect(attestations, 1);
+  });
+
+  test('sample ads use the test routes, no token and any app id', () async {
+    final runtime = RahaAdsenseRuntime(
+      config: RahaAdsenseConfig.forTesting(
+        appId: '00000000-0000-4000-8000-000000000999',
+        useTestAds: true,
+        endpoints: RahaAdsenseEndpoints.forTesting(
+          apiOrigin: Uri.parse('https://api.test'),
+          cdnBaseUrl: Uri.parse('https://api.test/'),
+        ),
+      ),
+      visitorId: 'visitor',
+      api: RahaAdsenseApi(dio: dio, testMode: true),
+    );
+    await runtime.requestBannerAd(
+      size: RahaBannerSize.mobile320x50,
+      signals: const {},
+    );
+
+    expect(server.to('/ad-requests/test/inventory'), hasLength(1));
+    expect(
+        server.to('/ad-requests/test/request/banner-placement'), hasLength(1));
+    expect(server.to('/ad-requests/public/inventory'), isEmpty);
+    expect(server.to('/token'), isEmpty);
+    expect(
+      server.requests.map((request) => request.headers['Authorization']),
+      everyElement(isNull),
+    );
   });
 
   test('sends the challenge with a JSON body', () async {

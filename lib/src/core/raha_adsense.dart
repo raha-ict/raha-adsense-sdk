@@ -24,6 +24,9 @@ abstract final class RahaAdsense {
   /// The [appId] is the Raha application identifier used to fetch inventory
   /// and placement metadata. Optionally pass [clickOpener] to handle ad click
   /// navigation in a custom shell.
+  ///
+  /// Pass [useTestAds] to get sample ads that need no verification and earn
+  /// nothing. It defaults to on in debug builds and off in release builds.
   static Future<void> setup({
     required String appId,
     required String visitorId,
@@ -31,6 +34,7 @@ abstract final class RahaAdsense {
     required String os,
     RahaClickOpener? clickOpener,
     bool? enableDebugLogs,
+    bool? useTestAds,
     RahaAdsenseEnvironment environment = RahaAdsenseEnvironment.production,
   }) async {
     if (_runtime != null) {
@@ -39,12 +43,22 @@ abstract final class RahaAdsense {
     if (visitorId.trim().isEmpty) {
       throw ArgumentError.value(visitorId, 'visitorId', 'Must not be empty.');
     }
+    // Debug builds cannot pass the real check, so they get sample ads unless
+    // told otherwise. A failed real request never turns into a sample ad.
+    final testAds = useTestAds ?? kDebugMode;
+    if (testAds && kReleaseMode) {
+      debugPrint(
+        'Raha Ads: useTestAds is on in a release build. Users see sample '
+        'ads and you earn nothing.',
+      );
+    }
     final config = RahaAdsenseConfig.production(
       appId: appId,
       deviceType: deviceType,
       os: os,
       clickOpener: clickOpener,
       enableDebugLogs: enableDebugLogs,
+      useTestAds: testAds,
       environment: environment,
     );
     final runtime = RahaAdsenseRuntime(
@@ -52,7 +66,8 @@ abstract final class RahaAdsense {
       visitorId: visitorId,
       // Android only for now; iOS needs App Attest. Debug builds always fail
       // the check, so they would only spend quota.
-      tokenSource: kReleaseMode &&
+      tokenSource: !testAds &&
+              kReleaseMode &&
               !kIsWeb &&
               defaultTargetPlatform == TargetPlatform.android
           ? RahaAdTokenSource(

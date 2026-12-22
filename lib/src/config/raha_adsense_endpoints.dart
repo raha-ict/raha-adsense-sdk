@@ -49,6 +49,13 @@ final class RahaAdsenseEndpoints {
     );
   }
 
+  /// Sample ads serve their files from the API, so the API is the CDN too.
+  RahaAdsenseEndpoints get forTestAds => RahaAdsenseEndpoints._validated(
+        apiOrigin: apiOrigin,
+        cdnBaseUrl: apiOrigin,
+        allowInsecureHttp: allowInsecureHttp,
+      );
+
   @visibleForTesting
   factory RahaAdsenseEndpoints.forTesting({
     required Uri apiOrigin,

@@ -6,7 +6,12 @@ All notable changes to this package are documented in this file.
 
 - Android release builds installed from Google Play prove the app is genuine
   (Play Integrity) and send a short-lived token with ad requests. The package
-  now contains Android code and needs `minSdk` 23.
+  now contains Android code and needs `minSdk` 23. One token covers the
+  whole app, is sent with the inventory request too, and is dropped after a
+  401 so a new one is minted.
+- `RahaAdsense.setup(useTestAds: ...)`: sample ads that need no verification
+  and earn nothing. On by default in debug builds, off in release builds; a
+  failed real request never turns into a sample ad.
 - Report video ad watch time to the backend's `videoProgressUrl` (`start`,
   `q25`, `q50`, `q75`, `complete`, `skip`, `progress`).
 - `RahaVideoAd.skippable` and `onSkipped`: optional skip button shown after

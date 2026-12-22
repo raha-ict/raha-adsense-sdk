@@ -29,7 +29,11 @@ final class RahaAdsenseRuntime {
     RahaUrlResolver? resolver,
     RahaAdTokenSource? tokenSource,
   })  : _tokenSource = tokenSource,
-        _api = api ?? RahaAdsenseApi(dio: buildRahaDio(config)),
+        _api = api ??
+            RahaAdsenseApi(
+              dio: buildRahaDio(config),
+              testMode: config.useTestAds,
+            ),
         _resolver = resolver ?? RahaUrlResolver(config.endpoints);
 
   final RahaAdsenseConfig config;
@@ -49,21 +53,16 @@ final class RahaAdsenseRuntime {
   Future<void> initialize({CancelToken? cancelToken}) async {
     _validateAppId(config.appId);
     await _getRegistry(cancelToken: cancelToken);
-    // Warm up so the first ad does not wait; a failure never fails setup.
-    final placements = _registry?.app.placements;
-    if (placements != null && placements.isNotEmpty) {
-      unawaited(_adToken(placements.first.id));
-    }
   }
 
-  Future<String?> _adToken(String placementId) async {
-    final source = _tokenSource;
-    final registry = _registry;
-    if (source == null || registry == null) return null;
-    return source.tokenFor(
-      placementId,
-      [for (final placement in registry.app.placements) placement.id],
-    );
+  Future<String?> _adToken() async => _tokenSource?.token();
+
+  /// A 401 means the server no longer accepts our token (revoked, or its
+  /// key was rotated out): forget it so the next call mints a new one.
+  void _dropTokenOn401(Object error) {
+    if (error is RahaAdsException && error.statusCode == 401) {
+      _tokenSource?.invalidate();
+    }
   }
 
   String get visitorIdLogFingerprint =>
@@ -283,7 +282,7 @@ final class RahaAdsenseRuntime {
       rahaAdsDebugLog('event=request_start $contextFields');
     }
     try {
-      final adToken = await _adToken(placement.id);
+      final adToken = await _adToken();
       return await _api.requestAd(
         adToken: adToken,
         placementId: placement.id,
@@ -296,6 +295,7 @@ final class RahaAdsenseRuntime {
         cancelToken: cancelToken,
       );
     } on Object catch (error) {
+      _dropTokenOn401(error);
       _debugLog(
         'event=request_failure $contextFields '
         'status/error=${_safeErrorSummary(error)}',
@@ -340,9 +340,24 @@ final class RahaAdsenseRuntime {
   /// If the app ID cannot be found or is configured multiple times, this
   /// method throws a descriptive [RahaAdsException].
   Future<PlacementRegistry> _refreshRegistry(CancelToken? cancelToken) async {
-    final inventory = await _api.fetchInventory(cancelToken: cancelToken);
+    final RahaInventoryResponse inventory;
+    try {
+      // The token goes first: the server shows inventory only with one.
+      inventory = await _api.fetchInventory(
+        adToken: await _adToken(),
+        cancelToken: cancelToken,
+      );
+    } on RahaAdsException catch (error) {
+      _dropTokenOn401(error);
+      rethrow;
+    }
+    // Sample inventory has its own app, whatever app ID the developer set.
     final matches = inventory.apps
-        .where((app) => app.id.toLowerCase() == config.appId.toLowerCase())
+        .where(
+          (app) =>
+              config.useTestAds ||
+              app.id.toLowerCase() == config.appId.toLowerCase(),
+        )
         .toList(growable: false);
     if (matches.isEmpty) {
       throw RahaAdsException(
