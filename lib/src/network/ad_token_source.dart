@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:clock/clock.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../core/raha_ads_debug_log.dart';
 
@@ -13,7 +14,40 @@ typedef RahaAttestor = Future<String?> Function(
   int cloudProjectNumber,
 );
 
+/// Apple App Attest, as the iOS plugin offers it. Challenges are hashed by the
+/// plugin; results are base64.
+abstract interface class RahaAppleAttestor {
+  Future<String> generateKey();
+  Future<String> attestKey(String keyId, String challenge);
+  Future<String> generateAssertion(String keyId, String challenge);
+}
+
+final class _ChannelAppleAttestor implements RahaAppleAttestor {
+  const _ChannelAppleAttestor();
+
+  Future<String> _call(String method, Map<String, Object?> arguments) async {
+    final result = await _appAttest
+        .invokeMethod<String>(method, arguments)
+        .timeout(const Duration(seconds: 15));
+    if (result == null) throw const _MintFailure('App Attest returned nothing');
+    return result;
+  }
+
+  @override
+  Future<String> generateKey() => _call('generateKey', const {});
+
+  @override
+  Future<String> attestKey(String keyId, String challenge) =>
+      _call('attestKey', {'keyId': keyId, 'challenge': challenge});
+
+  @override
+  Future<String> generateAssertion(String keyId, String challenge) =>
+      _call('generateAssertion', {'keyId': keyId, 'challenge': challenge});
+}
+
 const _channel = MethodChannel('raha_adsense/play_integrity');
+const _appAttest = MethodChannel('raha_adsense/app_attest');
+const _keyIdPreference = 'raha_adsense_app_attest_key_id';
 // Longest an ad request waits for a first token; the mint carries on after it.
 const _maxWait = Duration(seconds: 2);
 // A token this close to expiring is replaced in the background.
@@ -37,13 +71,20 @@ final class RahaAdTokenSource {
     required Dio dio,
     required this.appId,
     RahaAttestor attest = _playIntegrity,
+    RahaAppleAttestor appleAttestor = const _ChannelAppleAttestor(),
+    this.isApple = false,
     this.debugLogs = false,
   })  : _dio = dio,
-        _attest = attest;
+        _attest = attest,
+        _apple = appleAttestor;
 
   final Dio _dio;
   final String appId;
   final RahaAttestor _attest;
+  final RahaAppleAttestor _apple;
+
+  /// True on iOS, where App Attest replaces Play Integrity.
+  final bool isApple;
   final bool debugLogs;
 
   String? _token;
@@ -91,36 +132,16 @@ final class RahaAdTokenSource {
 
   Future<void> _mint() async {
     try {
-      final challenge = await _post(
-        '/api/v1/ad-requests/token/challenge',
-        // The API rejects a JSON request with no body.
-        const <String, Object?>{},
-      );
-      final project = int.tryParse('${challenge['cloudProjectNumber']}');
-      if (project == null) {
-        throw const _MintFailure('attestation is not configured on the server');
-      }
-      final nonce = challenge['nonce'] as String;
-      final attestation = await _attest(nonce, project);
-      if (attestation == null) {
-        throw const _MintFailure('Play Integrity returned no token');
-      }
-      // Never retried as is: the server has already used the nonce up.
-      final body = await _post('/api/v1/ad-requests/token', {
-        'appId': appId,
-        'platform': 'android',
-        'nonce': nonce,
-        'attestation': attestation,
-      });
+      final body = isApple ? await _mintApple() : await _mintAndroid();
       final token = body['token'] as String;
       _expiresAt = clock.now().add(_lifetime(token) - _expiryMargin);
       _token = token;
       _retryAt = null;
       _failures = 0;
     } on MissingPluginException {
-      _fail('the Play Integrity plugin is missing', _maxBackoff);
+      _fail('the attestation plugin is missing', _maxBackoff);
     } on PlatformException catch (error) {
-      _fail('Play Integrity error ${error.message}');
+      _fail('attestation error ${error.message}');
     } on _MintFailure catch (error) {
       // A refusal will not change on its own, and repeating it uses up the
       // limit this device shares with others on the same IP.
@@ -128,6 +149,77 @@ final class RahaAdTokenSource {
     } on Object catch (error) {
       _fail(error.runtimeType.toString());
     }
+  }
+
+  Future<String> _newNonce() async {
+    final challenge = await _post(
+      '/api/v1/ad-requests/token/challenge',
+      const <String, Object?>{},
+    );
+    return challenge['nonce'] as String;
+  }
+
+  // The key is made and attested once per install; every mint after that
+  // sends an assertion. After a reinstall the server no longer knows the key,
+  // so one new registration is tried.
+  Future<Map<String, Object?>> _mintApple() async {
+    final preferences = await SharedPreferences.getInstance();
+    var keyId = preferences.getString(_keyIdPreference);
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (keyId == null) {
+        keyId = await _apple.generateKey();
+        final nonce = await _newNonce();
+        await _post('/api/v1/ad-requests/token/attest-key', {
+          'appId': appId,
+          'keyId': keyId,
+          'nonce': nonce,
+          'attestationObject': await _apple.attestKey(keyId, nonce),
+        });
+        await preferences.setString(_keyIdPreference, keyId);
+      }
+      final nonce = await _newNonce();
+      try {
+        return await _post('/api/v1/ad-requests/token', {
+          'appId': appId,
+          'platform': 'ios',
+          'nonce': nonce,
+          'keyId': keyId,
+          'attestation': await _apple.generateAssertion(keyId, nonce),
+        });
+      } on _MintFailure catch (error) {
+        if (attempt == 0 && error.reason.endsWith('unknown_key')) {
+          await preferences.remove(_keyIdPreference);
+          keyId = null;
+          continue;
+        }
+        rethrow;
+      }
+    }
+    throw const _MintFailure('App Attest registration did not hold');
+  }
+
+  Future<Map<String, Object?>> _mintAndroid() async {
+    final challenge = await _post(
+      '/api/v1/ad-requests/token/challenge',
+      // The API rejects a JSON request with no body.
+      const <String, Object?>{},
+    );
+    final project = int.tryParse('${challenge['cloudProjectNumber']}');
+    if (project == null) {
+      throw const _MintFailure('attestation is not configured on the server');
+    }
+    final nonce = challenge['nonce'] as String;
+    final attestation = await _attest(nonce, project);
+    if (attestation == null) {
+      throw const _MintFailure('Play Integrity returned no token');
+    }
+    // Never retried as is: the server has already used the nonce up.
+    return _post('/api/v1/ad-requests/token', {
+      'appId': appId,
+      'platform': 'android',
+      'nonce': nonce,
+      'attestation': attestation,
+    });
   }
 
   Future<Map<String, Object?>> _post(

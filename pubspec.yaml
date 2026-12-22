@@ -35,3 +35,5 @@ flutter:
       android:
         package: af.raha.raha_adsense
         pluginClass: RahaAdsensePlugin
+      ios:
+        pluginClass: RahaAdsensePlugin

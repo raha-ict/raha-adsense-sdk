@@ -64,15 +64,16 @@ abstract final class RahaAdsense {
     final runtime = RahaAdsenseRuntime(
       config: config,
       visitorId: visitorId,
-      // Android only for now; iOS needs App Attest. Debug builds always fail
-      // the check, so they would only spend quota.
+      // Debug builds always fail the check, so they would only spend quota.
       tokenSource: !testAds &&
               kReleaseMode &&
               !kIsWeb &&
-              defaultTargetPlatform == TargetPlatform.android
+              (defaultTargetPlatform == TargetPlatform.android ||
+                  defaultTargetPlatform == TargetPlatform.iOS)
           ? RahaAdTokenSource(
               dio: buildRahaDio(config),
               appId: appId,
+              isApple: defaultTargetPlatform == TargetPlatform.iOS,
               debugLogs: config.enableDebugLogs,
             )
           : null,
