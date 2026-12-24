@@ -141,8 +141,7 @@ void main() {
     debugPrint = originalDebugPrint;
   });
 
-  testWidgets('changed signals retry a no-fill widget immediately',
-      (tester) async {
+  testWidgets('changed signals do not reload a no-fill widget', (tester) async {
     backend.noFillPlacements.add('banner-placement');
     await tester.pumpWidget(
       _visibleHost(
@@ -163,9 +162,8 @@ void main() {
         ),
       ),
     );
-    await tester.pump();
-    await _pumpUntil(tester, () => backend.adRequests.length == 2);
-    expect(backend.adRequests.last.body['genre'], 'latest');
+    await tester.pump(const Duration(seconds: 1));
+    expect(backend.adRequests, hasLength(1));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -258,7 +256,7 @@ void main() {
     expect(backend.adRequests, hasLength(1));
   });
 
-  testWidgets('no-fill does not retry until the next visibility transition',
+  testWidgets('no-fill does not retry on a later visibility transition',
       (tester) async {
     backend.noFillPlacements.add('banner-placement');
     final scrollController = ScrollController();
@@ -281,12 +279,13 @@ void main() {
     await tester.pump();
     scrollController.jumpTo(600);
     await tester.pump();
-    await _pumpUntil(tester, () => backend.adRequests.length == 2);
+    await tester.pump(const Duration(seconds: 1));
+    expect(backend.adRequests, hasLength(1));
     await tester.pumpWidget(const SizedBox.shrink());
     scrollController.dispose();
   });
 
-  testWidgets('request failure retries on a later visibility transition',
+  testWidgets('request failure does not retry on a visibility transition',
       (tester) async {
     backend.failingPlacements.add('banner-placement');
     final originalDebugPrint = debugPrint;
@@ -321,17 +320,10 @@ void main() {
     await tester.pump();
     scrollController.jumpTo(600);
     await tester.pump();
-    await _pumpUntil(
-      tester,
-      () =>
-          logs.where((line) => line.contains('event=request_start')).length ==
-          2,
-    );
-    await _pumpUntil(
-      tester,
-      () =>
-          logs.where((line) => line.contains('event=request_failure')).length ==
-          2,
+    await tester.pump(const Duration(seconds: 1));
+    expect(
+      logs.where((line) => line.contains('event=request_start')),
+      hasLength(1),
     );
     await tester.pumpWidget(const SizedBox.shrink());
     scrollController.dispose();

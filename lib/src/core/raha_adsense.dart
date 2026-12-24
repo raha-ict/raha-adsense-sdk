@@ -4,6 +4,8 @@ import '../config/raha_adsense_config.dart';
 import '../errors/raha_adsense_exception.dart';
 import '../models/ad_response.dart';
 import '../models/models.dart';
+import '../network/ad_token_source.dart';
+import '../network/raha_adsense_api.dart';
 import 'click_opener.dart';
 import 'raha_adsense_runtime.dart';
 
@@ -22,6 +24,9 @@ abstract final class RahaAdsense {
   /// The [appId] is the Raha application identifier used to fetch inventory
   /// and placement metadata. Optionally pass [clickOpener] to handle ad click
   /// navigation in a custom shell.
+  ///
+  /// Pass [useTestAds] to get sample ads that need no verification and earn
+  /// nothing. It defaults to on in debug builds and off in release builds.
   static Future<void> setup({
     required String appId,
     required String visitorId,
@@ -29,6 +34,7 @@ abstract final class RahaAdsense {
     required String os,
     RahaClickOpener? clickOpener,
     bool? enableDebugLogs,
+    bool? useTestAds,
     RahaAdsenseEnvironment environment = RahaAdsenseEnvironment.production,
   }) async {
     if (_runtime != null) {
@@ -37,16 +43,40 @@ abstract final class RahaAdsense {
     if (visitorId.trim().isEmpty) {
       throw ArgumentError.value(visitorId, 'visitorId', 'Must not be empty.');
     }
+    // Debug builds cannot pass the real check, so they get sample ads unless
+    // told otherwise. A failed real request never turns into a sample ad.
+    final testAds = useTestAds ?? kDebugMode;
+    if (testAds && kReleaseMode) {
+      debugPrint(
+        'Raha Ads: useTestAds is on in a release build. Users see sample '
+        'ads and you earn nothing.',
+      );
+    }
+    final config = RahaAdsenseConfig.production(
+      appId: appId,
+      deviceType: deviceType,
+      os: os,
+      clickOpener: clickOpener,
+      enableDebugLogs: enableDebugLogs,
+      useTestAds: testAds,
+      environment: environment,
+    );
     final runtime = RahaAdsenseRuntime(
-      config: RahaAdsenseConfig.production(
-        appId: appId,
-        deviceType: deviceType,
-        os: os,
-        clickOpener: clickOpener,
-        enableDebugLogs: enableDebugLogs,
-        environment: environment,
-      ),
+      config: config,
       visitorId: visitorId,
+      // Debug builds always fail the check, so they would only spend quota.
+      tokenSource: !testAds &&
+              kReleaseMode &&
+              !kIsWeb &&
+              (defaultTargetPlatform == TargetPlatform.android ||
+                  defaultTargetPlatform == TargetPlatform.iOS)
+          ? RahaAdTokenSource(
+              dio: buildRahaDio(config),
+              appId: appId,
+              isApple: defaultTargetPlatform == TargetPlatform.iOS,
+              debugLogs: config.enableDebugLogs,
+            )
+          : null,
     );
     try {
       await runtime.initialize();

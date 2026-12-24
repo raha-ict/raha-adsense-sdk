@@ -19,6 +19,7 @@ reporting while exposing a simple integration surface for Flutter apps.
 ## Requirements
 
 - Flutter `>=3.24.0`
+- Android `minSdk` 23 or higher
 - Dart `>=3.5.0 <4.0.0`
 
 ## Installation
