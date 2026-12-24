@@ -27,6 +27,7 @@ final class _Server implements HttpClientAdapter {
   int mintStatus = 200;
   int adStatus = 204;
   String? cloudProjectNumber = '123456789012';
+  bool requireToken = false;
 
   Iterable<RequestOptions> to(String suffix) =>
       requests.where((request) => request.path.endsWith(suffix));
@@ -39,6 +40,11 @@ final class _Server implements HttpClientAdapter {
   ) async {
     requests.add(options);
     final path = options.path;
+    if (requireToken &&
+        !path.contains('/token') &&
+        options.headers['Authorization'] == null) {
+      return ResponseBody.fromString('{}', 401);
+    }
     final (int status, Object body) = switch (path) {
       _ when path.endsWith('/token/challenge') => (
           200,
@@ -111,8 +117,8 @@ void main() {
 
   Future<String?> ask(RahaAdTokenSource tokens) => tokens.token();
 
-  Future<void> requestAd(RahaAdTokenSource tokens) async {
-    final runtime = RahaAdsenseRuntime(
+  RahaAdsenseRuntime runtimeWith(RahaAdTokenSource tokens) {
+    return RahaAdsenseRuntime(
       config: RahaAdsenseConfig.forTesting(
         appId: _appId,
         endpoints: RahaAdsenseEndpoints.forTesting(
@@ -124,11 +130,45 @@ void main() {
       api: RahaAdsenseApi(dio: dio),
       tokenSource: tokens,
     );
-    await runtime.requestBannerAd(
+  }
+
+  Future<void> requestAd(RahaAdTokenSource tokens) async {
+    await runtimeWith(tokens).requestBannerAd(
       size: RahaBannerSize.mobile320x50,
       signals: const {},
     );
   }
+
+  test('a first token slower than the wait neither fails setup nor the ad',
+      () async {
+    server.requireToken = true;
+    final runtime = runtimeWith(source(attest: (nonce, project) async {
+      await Future<void>.delayed(const Duration(milliseconds: 2500));
+      return 'proof';
+    }));
+
+    await runtime.initialize();
+    await runtime.requestBannerAd(
+      size: RahaBannerSize.mobile320x50,
+      signals: const {},
+    );
+
+    expect(
+      server.to('banner-placement').last.headers['Authorization'],
+      'Bearer $_token',
+    );
+  });
+
+  test('setup still fails when the token is refused', () async {
+    server
+      ..requireToken = true
+      ..mintStatus = 403;
+
+    await expectLater(
+      runtimeWith(source()).initialize(),
+      throwsA(isA<RahaAdsException>()),
+    );
+  });
 
   test('sends the token on inventory and ad requests, nowhere else', () async {
     await requestAd(source());

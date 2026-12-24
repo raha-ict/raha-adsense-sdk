@@ -116,6 +116,15 @@ final class RahaAdTokenSource {
     return _cached;
   }
 
+  /// The token from a mint that a request did not wait for, once it finishes.
+  Future<String?> lateToken() async {
+    await _pending;
+    return _cached;
+  }
+
+  /// True while a token is being minted or is already there.
+  bool get mayHaveToken => _pending != null || _cached != null;
+
   /// Forgets the token after the server refused it, for example because it
   /// was revoked. The next call mints a new one, unless it is backing off.
   void invalidate() {

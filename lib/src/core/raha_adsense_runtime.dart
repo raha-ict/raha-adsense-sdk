@@ -52,16 +52,39 @@ final class RahaAdsenseRuntime {
   /// This method is called once during initial SDK setup.
   Future<void> initialize({CancelToken? cancelToken}) async {
     _validateAppId(config.appId);
-    await _getRegistry(cancelToken: cancelToken);
+    try {
+      await _getRegistry(cancelToken: cancelToken, setup: true);
+    } on RahaAdsException catch (error) {
+      // The first token can take longer than a request waits for it. Setup
+      // must not fail then: every ad request loads the inventory again.
+      final late =
+          error.statusCode == 401 && (_tokenSource?.mayHaveToken ?? false);
+      if (!late) rethrow;
+    }
   }
 
   Future<String?> _adToken() async => _tokenSource?.token();
 
-  /// A 401 means the server no longer accepts our token (revoked, or its
-  /// key was rotated out): forget it so the next call mints a new one.
-  void _dropTokenOn401(Object error) {
-    if (error is RahaAdsException && error.statusCode == 401) {
-      _tokenSource?.invalidate();
+  /// Sends a request with the Ad Token. A 401 means the server no longer
+  /// accepts our token (revoked, or its key was rotated out): forget it so the
+  /// next call mints a new one. A request sent before the first token arrived
+  /// is sent once more with it, unless this is [setup], which must not wait.
+  Future<T> _withAdToken<T>(
+    Future<T> Function(String? adToken) send, {
+    bool setup = false,
+  }) async {
+    final adToken = await _adToken();
+    try {
+      return await send(adToken);
+    } on RahaAdsException catch (error) {
+      if (error.statusCode != 401) rethrow;
+      if (adToken != null) {
+        _tokenSource?.invalidate();
+        rethrow;
+      }
+      final late = setup ? null : await _tokenSource?.lateToken();
+      if (late == null) rethrow;
+      return send(late);
     }
   }
 
@@ -282,20 +305,20 @@ final class RahaAdsenseRuntime {
       rahaAdsDebugLog('event=request_start $contextFields');
     }
     try {
-      final adToken = await _adToken();
-      return await _api.requestAd(
-        adToken: adToken,
-        placementId: placement.id,
-        signals: signals,
-        visitorId: visitorId,
-        visitorIdLogFingerprint: visitorIdLogFingerprint,
-        format: placement.format.name,
-        requestContext: requestContext,
-        debugLogs: config.enableDebugLogs,
-        cancelToken: cancelToken,
+      return await _withAdToken(
+        (adToken) => _api.requestAd(
+          adToken: adToken,
+          placementId: placement.id,
+          signals: signals,
+          visitorId: visitorId,
+          visitorIdLogFingerprint: visitorIdLogFingerprint,
+          format: placement.format.name,
+          requestContext: requestContext,
+          debugLogs: config.enableDebugLogs,
+          cancelToken: cancelToken,
+        ),
       );
     } on Object catch (error) {
-      _dropTokenOn401(error);
       _debugLog(
         'event=request_failure $contextFields '
         'status/error=${_safeErrorSummary(error)}',
@@ -328,9 +351,11 @@ final class RahaAdsenseRuntime {
   /// Concurrent callers share the same in-flight inventory request.
   Future<PlacementRegistry> _getRegistry({
     CancelToken? cancelToken,
+    bool setup = false,
   }) async {
     _ensureAlive();
-    return _inventoryRefresh ??= _refreshRegistry(cancelToken).whenComplete(
+    return _inventoryRefresh ??=
+        _refreshRegistry(cancelToken, setup).whenComplete(
       () => _inventoryRefresh = null,
     );
   }
@@ -339,18 +364,18 @@ final class RahaAdsenseRuntime {
   ///
   /// If the app ID cannot be found or is configured multiple times, this
   /// method throws a descriptive [RahaAdsException].
-  Future<PlacementRegistry> _refreshRegistry(CancelToken? cancelToken) async {
-    final RahaInventoryResponse inventory;
-    try {
-      // The token goes first: the server shows inventory only with one.
-      inventory = await _api.fetchInventory(
-        adToken: await _adToken(),
+  Future<PlacementRegistry> _refreshRegistry(
+    CancelToken? cancelToken,
+    bool setup,
+  ) async {
+    // The token goes first: the server shows inventory only with one.
+    final inventory = await _withAdToken(
+      (adToken) => _api.fetchInventory(
+        adToken: adToken,
         cancelToken: cancelToken,
-      );
-    } on RahaAdsException catch (error) {
-      _dropTokenOn401(error);
-      rethrow;
-    }
+      ),
+      setup: setup,
+    );
     // Sample inventory has its own app, whatever app ID the developer set.
     final matches = inventory.apps
         .where(
